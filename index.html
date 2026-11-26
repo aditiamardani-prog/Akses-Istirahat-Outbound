@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Absensi Istirahat Karyawan</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+    body { font-family: 'Inter', sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-100 min-h-screen flex items-center justify-center p-4">
+
+  <div class="bg-white max-w-md w-full rounded-2xl shadow-lg p-6 border border-slate-200">
+    <!-- Header & Jam -->
+    <div class="text-center border-b border-slate-100 pb-4 mb-5">
+      <h1 class="text-xl font-bold text-slate-800">Sistem Jam Istirahat Kantor</h1>
+      <p id="tanggal-sekarang" class="text-xs text-slate-500 mt-1"></p>
+      <div id="jam-sekarang" class="text-3xl font-bold text-blue-600 mt-2 tracking-wider">00:00:00</div>
+      <span class="inline-block mt-2 px-3 py-1 bg-slate-100 text-slate-600 text-xs font-medium rounded-full">
+        Batas Waktu: <strong id="label-batas">60</strong> Menit
+      </span>
+    </div>
+
+    <!-- Form Identitas -->
+    <div id="form-identitas" class="space-y-3 mb-5">
+      <div>
+        <label class="block text-xs font-semibold text-slate-600 mb-1">ID Karyawan / NIK *</label>
+        <input type="text" id="input-id" placeholder="Contoh: EMP-001" 
+               class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-blue-500">
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap *</label>
+        <input type="text" id="input-nama" placeholder="Masukkan nama Anda" 
+               class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:border-blue-500">
+      </div>
+    </div>
+
+    <!-- Panel Timer (Muncul saat sedang istirahat) -->
+    <div id="panel-timer" class="hidden text-center p-4 rounded-xl bg-emerald-50 border border-emerald-200 mb-5 transition-colors">
+      <p class="text-xs font-semibold uppercase tracking-wider text-emerald-700" id="status-teks">Sedang Istirahat</p>
+      <div id="timer-mundur" class="text-4xl font-bold text-emerald-600 my-2">60:00</div>
+      <p class="text-xs text-slate-600">Mulai Tap Out: <span id="info-tap-out" class="font-semibold">-</span></p>
+    </div>
+
+    <!-- Tombol Aksi -->
+    <div class="space-y-3">
+      <button id="btn-tap-out" onclick="prosesTapOut()" 
+              class="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl shadow transition flex justify-center items-center gap-2">
+        <span>🚪 Tap Out (Mulai Istirahat)</span>
+      </button>
+
+      <button id="btn-tap-in" onclick="prosesTapIn()" 
+              class="hidden w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition flex justify-center items-center gap-2">
+        <span>✅ Tap In (Selesai Istirahat)</span>
+      </button>
+    </div>
+
+    <!-- Notifikasi Status Pengiriman -->
+    <p id="pesan-sistem" class="text-center text-xs mt-4 font-medium text-slate-500"></p>
+  </div>
+
+  <script>
+    // =========================================================================
+    // PENGATURAN KANTOR (UBAH BAGIAN INI SESUAI KEBUTUHAN)
+    // =========================================================================
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyhMJEeYl6yp_PKs_AylMdW_38nrn4O_ZQ_dKpe1_rNtn6CBc-gcD1htlcqVfZmRCR8/exec"; 
+    const BATAS_MENIT = 60; // Ubah angka ini jika batas istirahat kantor bukan 60 menit
+    // =========================================================================
+
+    document.getElementById('label-batas').textContent = BATAS_MENIT;
+    let intervalTimer = null;
+
+    // 1. Update Jam Real-time
+    function updateJam() {
+      const now = new Date();
+      document.getElementById('jam-sekarang').textContent = now.toLocaleTimeString('id-ID', { hour12: false });
+      document.getElementById('tanggal-sekarang').textContent = now.toLocaleDateString('id-ID', { 
+        weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' 
+      });
+    }
+    setInterval(updateJam, 1000);
+    updateJam();
+
+    // 2. Cek apakah ada sesi istirahat yang belum selesai (jika halaman ter-refresh)
+    window.onload = () => {
+      const sesiAktif = JSON.parse(localStorage.getItem('sesiIstirahatKantor'));
+      if (sesiAktif) {
+        document.getElementById('input-id').value = sesiAktif.idKaryawan;
+        document.getElementById('input-nama').value = sesiAktif.nama;
+        aktifkanModeIstirahat(sesiAktif.waktuMulaiTimestamp, sesiAktif.tapOutString);
+      }
+    };
+
+    // 3. Fungsi Tap Out (Mulai Istirahat)
+    async function prosesTapOut() {
+      const idKaryawan = document.getElementById('input-id').value.trim();
+      const nama = document.getElementById('input-nama').value.trim();
+
+      if (!idKaryawan || !nama) {
+        alert("Harap isi ID Karyawan dan Nama Lengkap terlebih dahulu!");
+        return;
+      }
+
+      const now = new Date();
+      const tanggal = now.toLocaleDateString('id-ID');
+      const tapOutString = now.toLocaleTimeString('id-ID', { hour12: false });
+      const waktuMulaiTimestamp = now.getTime();
+
+      setLoading(true, "Mencatat Tap Out ke server...");
+
+      const payload = {
+        action: "tap_out",
+        tanggal: tanggal,
+        idKaryawan: idKaryawan,
+        nama: nama,
+        tapOut: tapOutString
+      };
+
+      try {
+        await kirimKeSheets(payload);
+        
+        // Simpan sesi di browser agar aman jika halaman tertutup/refresh
+        localStorage.setItem('sesiIstirahatKantor', JSON.stringify({
+          idKaryawan, nama, waktuMulaiTimestamp, tapOutString
+        }));
+
+        aktifkanModeIstirahat(waktuMulaiTimestamp, tapOutString);
+        tampilkanPesan("Berhasil Tap Out! Selamat beristirahat.", "text-emerald-600");
+      } catch (error) {
+        tampilkanPesan("Gagal terhubung ke server. Periksa koneksi internet.", "text-red-600");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    // 4. Fungsi Tap In (Selesai Istirahat)
+    async function prosesTapIn() {
+      const sesiAktif = JSON.parse(localStorage.getItem('sesiIstirahatKantor'));
+      if (!sesiAktif) return;
+
+      const now = new Date();
+      const tapInString = now.toLocaleTimeString('id-ID', { hour12: false });
+      const selisihDetik = Math.floor((now.getTime() - sesiAktif.waktuMulaiTimestamp) / 1000);
+      const durasiMenit = Math.ceil(selisihDetik / 60); // Pembulatan ke atas dalam menit
+      const status = selisihDetik > (BATAS_MENIT * 60) ? "Terlambat" : "Tepat Waktu";
+
+      setLoading(true, "Mencatat Tap In ke server...");
+
+      const payload = {
+        action: "tap_in",
+        idKaryawan: sesiAktif.idKaryawan,
+        tapIn: tapInString,
+        durasi: durasiMenit,
+        status: status
+      };
+
+      try {
+        await kirimKeSheets(payload);
+        
+        // Bersihkan sesi
+        clearInterval(intervalTimer);
+        localStorage.removeItem('sesiIstirahatKantor');
+        resetTampilanAwal();
+        
+        tampilkanPesan(`Tap In tercatat (${status} - ${durasiMenit} menit). Selamat bekerja kembali!`, "text-blue-600");
+      } catch (error) {
+        tampilkanPesan("Gagal mencatat Tap In. Silakan coba klik lagi.", "text-red-600");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    // Fungsi Kirim Data ke Google Apps Script
+    async function kirimKeSheets(data) {
+      if (SCRIPT_URL === "TEMPEL_URL_WEB_APP_APPS_SCRIPT_ANDA_DISINI") {
+        throw new Error("URL Apps Script belum dipasang!");
+      }
+      // Menggunakan mode 'no-cors' agar tidak diblokir kebijakan CORS browser saat mengirim ke Google Script
+      await fetch(SCRIPT_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      });
+    }
+
+    // Fungsi Pengatur Tampilan & Timer Mundur
+    function aktifkanModeIstirahat(waktuMulaiTimestamp, tapOutString) {
+      document.getElementById('input-id').disabled = true;
+      document.getElementById('input-nama').disabled = true;
+      document.getElementById('btn-tap-out').classList.add('hidden');
+      document.getElementById('btn-tap-in').classList.remove('hidden');
+      document.getElementById('panel-timer').classList.remove('hidden');
+      document.getElementById('info-tap-out').textContent = tapOutString;
+
+      const batasDetik = BATAS_MENIT * 60;
+
+      intervalTimer = setInterval(() => {
+        const detikBerjalan = Math.floor((Date.now() - waktuMulaiTimestamp) / 1000);
+        const sisaDetik = batasDetik - detikBerjalan;
+        
+        const panel = document.getElementById('panel-timer');
+        const teksTimer = document.getElementById('timer-mundur');
+        const teksStatus = document.getElementById('status-teks');
+
+        if (sisaDetik >= 0) {
+          const m = String(Math.floor(sisaDetik / 60)).padStart(2, '0');
+          const s = String(sisaDetik % 60).padStart(2, '0');
+          teksTimer.textContent = `${m}:${s}`;
+
+          // Ubah warna jadi kuning jika sisa waktu kurang dari 5 menit
+          if (sisaDetik <= 300) {
+            panel.className = "text-center p-4 rounded-xl bg-amber-50 border border-amber-300 mb-5";
+            teksTimer.className = "text-4xl font-bold text-amber-600 my-2";
+            teksStatus.className = "text-xs font-semibold uppercase tracking-wider text-amber-700";
+            teksStatus.textContent = "Waktu Hampir Habis!";
+          }
+        } else {
+          // Jika melewati batas waktu (Terlambat)
+          const lewatDetik = Math.abs(sisaDetik);
+          const m = String(Math.floor(lewatDetik / 60)).padStart(2, '0');
+          const s = String(lewatDetik % 60).padStart(2, '0');
+          teksTimer.textContent = `-${m}:${s}`;
+          
+          panel.className = "text-center p-4 rounded-xl bg-red-50 border border-red-300 mb-5";
+          teksTimer.className = "text-4xl font-bold text-red-600 my-2";
+          teksStatus.className = "text-xs font-semibold uppercase tracking-wider text-red-700";
+          teksStatus.textContent = "Melewati Batas Waktu (Terlambat)";
+        }
+      }, 1000);
+    }
+
+    function resetTampilanAwal() {
+      document.getElementById('input-id').disabled = false;
+      document.getElementById('input-nama').disabled = false;
+      document.getElementById('input-id').value = "";
+      document.getElementById('input-nama').value = "";
+      document.getElementById('btn-tap-out').classList.remove('hidden');
+      document.getElementById('btn-tap-in').classList.add('hidden');
+      document.getElementById('panel-timer').classList.add('hidden');
+    }
+
+    function setLoading(isLoading, pesan = "") {
+      document.getElementById('btn-tap-out').disabled = isLoading;
+      document.getElementById('btn-tap-in').disabled = isLoading;
+      if (pesan) tampilkanPesan(pesan, "text-slate-500");
+    }
+
+    function tampilkanPesan(teks, warnaClass) {
+      const el = document.getElementById('pesan-sistem');
+      el.textContent = teks;
+      el.className = `text-center text-xs mt-4 font-medium ${warnaClass}`;
+    }
+  </script>
+</body>
+</html>
